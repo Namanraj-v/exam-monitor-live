@@ -184,6 +184,7 @@
       this.objHits = {};
       this.objBoxes = {};
       this.poseSmooth = null;
+      this.lastPrimaryFaceBox = null;
       this.lastFullscreenChange = 0;
       this.lastObjectSeen = 0;
       this.locks = new Set();
@@ -192,6 +193,7 @@
       this.paused = false;
       this.startedAt = 0;
       this.lastTyping = 0;
+      this.lastActivity = 0;
       this.lastKey = 0;
       this.sample = document.createElement("canvas");
       this.sample.width = 32;
@@ -281,6 +283,7 @@
       this.objHits = {};
       this.lastObjectFrame = null;
       this.lastFaceFrame = null;
+      this.lastPrimaryFaceBox = null;
       this.previousPixels = null;
       this.frameBad = null;
       this.frameLost = false;
@@ -308,8 +311,7 @@
             Math.abs(data[i + 2] - this.previousPixels[i + 2]);
         }
       }
-      const same =
-        !!this.previousPixels && diffSum / (32 * 24 * 3) < 0.1;
+      const same = !!this.previousPixels && diffSum / (32 * 24 * 3) < 0.1;
       this.previousPixels = data;
       return { luma: luma / (32 * 24), same };
     }
@@ -403,7 +405,7 @@
       }
     }
     async loadObject(Task) {
-      const options = { scoreThreshold: 0.24, maxResults: 8 };
+      const options = { scoreThreshold: 0.35, maxResults: 8 };
       const start = performance.now();
       for (const [path, limit] of [
         ["efficientdet_lite2/float16/1/efficientdet_lite2.tflite", 10000],
@@ -455,9 +457,9 @@
             numFaces: 4,
             outputFaceBlendshapes: true,
             outputFacialTransformationMatrixes: true,
-            minFaceDetectionConfidence: 0.3,
-            minFacePresenceConfidence: 0.3,
-            minTrackingConfidence: 0.3,
+            minFaceDetectionConfidence: 0.6,
+            minFacePresenceConfidence: 0.6,
+            minTrackingConfidence: 0.55,
           },
           this.controller.signal,
         );
@@ -611,12 +613,8 @@
           0,
           Math.min(prev.y + prev.h, box.y + box.h) - Math.max(prev.y, box.y),
         );
-        const dx = Math.abs(
-          prev.x + prev.w / 2 - (box.x + box.w / 2),
-        );
-        const dy = Math.abs(
-          prev.y + prev.h / 2 - (box.y + box.h / 2),
-        );
+        const dx = Math.abs(prev.x + prev.w / 2 - (box.x + box.w / 2));
+        const dy = Math.abs(prev.y + prev.h / 2 - (box.y + box.h / 2));
         const vw = this.video?.videoWidth || 640;
         const vh = this.video?.videoHeight || 480;
         consistent = ix * iy > 0 || (dx <= 0.2 * vw && dy <= 0.25 * vh);
@@ -645,24 +643,33 @@
         label: "FACE " + (i + 1),
       }));
 
-      if (this.streak("absent", !faces.length) >= 6) {
+      if (this.streak("absent", !faces.length) >= 16) {
         this.counts.absent = 0;
         this.emit(
           "video",
           "no_face_detected",
           "high",
           1,
-          { consecutive_checks: 6 },
+          { consecutive_checks: 16 },
           [],
           "NO FACE DETECTED",
         );
       }
-      const validFaces = boxes.filter(
+
+      const rawValidFaces = boxes.filter(
         (b) =>
-          b.w >= this.video.videoWidth * 0.08 &&
-          b.h >= this.video.videoHeight * 0.08,
+          b.w >= this.video.videoWidth * 0.1 &&
+          b.h >= this.video.videoHeight * 0.1,
       );
-      if (this.streak("multi", validFaces.length > 1) >= 2) {
+      const validFaces = [];
+      for (const b of rawValidFaces.sort((a, c) => c.w * c.h - a.w * a.h)) {
+        if (!validFaces.some((other) => duplicatePerson(b, other))) {
+          validFaces.push({ ...b, label: "FACE " + (validFaces.length + 1) });
+        }
+      }
+      this.lastPrimaryFaceBox = validFaces[0] || null;
+
+      if (this.streak("multi", validFaces.length > 1) >= 5) {
         this.counts.multi = 0;
         this.emit(
           "video",
@@ -674,7 +681,7 @@
           "MULTIPLE FACES",
         );
       }
-      if (faces.length !== 1) {
+      if (validFaces.length !== 1) {
         this.counts.pose = 0;
         this.counts.belowDeep = 0;
         this.counts.belowIdle = 0;
@@ -696,7 +703,7 @@
       const rawDownScore =
         ((map.eyeLookDownLeft || 0) + (map.eyeLookDownRight || 0)) / 2;
 
-      const alpha = 0.45;
+      const alpha = 0.4;
       if (!this.poseSmooth) {
         this.poseSmooth = {
           yaw: m.yaw,
@@ -718,11 +725,11 @@
       const pitch = this.poseSmooth.pitch - this.base.pitch;
       const downScore = this.poseSmooth.downScore;
       const irisX = this.poseSmooth.irisX;
-      const yawLimit = this.sensitive ? 17 : 22;
-      const pitchUpLimit = this.sensitive ? 14 : 18;
+      const yawLimit = this.sensitive ? 22 : 28;
+      const pitchUpLimit = this.sensitive ? 18 : 22;
       const sideOrUpTurn = Math.abs(yaw) > yawLimit || pitch < -pitchUpLimit;
 
-      if (this.streak("pose", sideOrUpTurn) >= 4) {
+      if (this.streak("pose", sideOrUpTurn) >= 8) {
         this.counts.pose = 0;
         const direction =
           Math.abs(yaw) / yawLimit >= Math.abs(pitch) / pitchUpLimit
@@ -741,31 +748,32 @@
             yaw_deg: Number(yaw.toFixed(1)),
             pitch_deg: Number(pitch.toFixed(1)),
           },
-          [{ ...boxes[0], label: title }],
+          [{ ...validFaces[0], label: title }],
           title,
         );
       }
 
       const belowScreenPitch =
         this.poseSmooth.pitch >
-        this.base.screenBottomPitch + (this.sensitive ? 5 : 7);
+        this.base.screenBottomPitch + (this.sensitive ? 9 : 12);
       const deepLapPitch =
         this.poseSmooth.pitch >
-        this.base.screenBottomPitch + (this.sensitive ? 11 : 14);
+        this.base.screenBottomPitch + (this.sensitive ? 14 : 18);
       const belowScreenEyes =
         !blinking &&
-        downScore > this.base.screenBottomDown + (this.sensitive ? 0.1 : 0.14);
-      const activelyTyping = now - (this.lastTyping || 0) < 3500;
+        downScore > this.base.screenBottomDown + (this.sensitive ? 0.16 : 0.22);
+      const activelyEngaged =
+        now - Math.max(this.lastTyping || 0, this.lastActivity || 0) < 4500;
 
       const deepStreak = this.streak("belowDeep", !sideOrUpTurn && deepLapPitch);
       const idleBelowStreak = this.streak(
         "belowIdle",
         !sideOrUpTurn &&
-          !activelyTyping &&
+          !activelyEngaged &&
           (belowScreenPitch || belowScreenEyes),
       );
 
-      if (deepStreak >= 8) {
+      if (deepStreak >= 16) {
         this.counts.belowDeep = 0;
         this.emit(
           "video",
@@ -778,23 +786,23 @@
             pitch_deg: Number(pitch.toFixed(1)),
             down_score: Number(downScore.toFixed(2)),
           },
-          [{ ...boxes[0], label: "LOOKING BELOW SCREEN" }],
+          [{ ...validFaces[0], label: "LOOKING BELOW SCREEN" }],
           "LOOKING BELOW SCREEN",
         );
-      } else if (idleBelowStreak >= (this.sensitive ? 10 : 13)) {
+      } else if (idleBelowStreak >= (this.sensitive ? 20 : 26)) {
         this.counts.belowIdle = 0;
         this.emit(
           "video",
           "head_turn",
-          "medium",
-          Math.min(1, Math.max(0.6, downScore)),
+          "low",
+          Math.min(1, Math.max(0.55, downScore)),
           {
             direction: "DOWN",
             reason: "below_screen_without_typing",
             pitch_deg: Number(pitch.toFixed(1)),
             down_score: Number(downScore.toFixed(2)),
           },
-          [{ ...boxes[0], label: "LOOKING BELOW SCREEN" }],
+          [{ ...validFaces[0], label: "LOOKING BELOW SCREEN" }],
           "LOOKING BELOW SCREEN",
         );
       }
@@ -814,14 +822,14 @@
         },
       ].sort((a, b) => b.score - a.score)[0];
       const irisDelta = irisX - (this.base.irisX ?? 0.5);
-      const sideLimit = this.sensitive ? 0.46 : 0.56;
-      const irisLimit = this.sensitive ? 0.16 : 0.21;
+      const sideLimit = this.sensitive ? 0.52 : 0.62;
+      const irisLimit = this.sensitive ? 0.19 : 0.24;
       const sideAway =
         !sideOrUpTurn &&
         !blinking &&
         (sideGaze.score > sideLimit || Math.abs(irisDelta) > irisLimit);
 
-      if (this.streak("gazeSide", sideAway) >= 5) {
+      if (this.streak("gazeSide", sideAway) >= 8) {
         this.counts.gazeSide = 0;
         const direction =
           sideGaze.score > sideLimit
@@ -853,9 +861,25 @@
       const people = [];
       const detections = this.object.detectForVideo(this.video, now).detections;
       const frameArea = this.video.videoWidth * this.video.videoHeight;
-      const phoneMin = this.sensitive ? 0.26 : 0.32;
-      const bookMin = this.sensitive ? 0.34 : 0.42;
-      const personMin = this.sensitive ? 0.5 : 0.58;
+      const phoneMin = this.sensitive ? 0.45 : 0.52;
+      const bookMin = this.sensitive ? 0.45 : 0.52;
+      const personMin = this.sensitive ? 0.55 : 0.62;
+      const faceBox = this.lastPrimaryFaceBox;
+
+      const overlapsFace = (box) => {
+        if (!faceBox) return false;
+        const ix = Math.max(
+          0,
+          Math.min(faceBox.x + faceBox.w, box.x + box.w) -
+            Math.max(faceBox.x, box.x),
+        );
+        const iy = Math.max(
+          0,
+          Math.min(faceBox.y + faceBox.h, box.y + box.h) -
+            Math.max(faceBox.y, box.y),
+        );
+        return (ix * iy) / (box.w * box.h || 1) > 0.35;
+      };
 
       for (const d of detections) {
         const c = d.categories[0],
@@ -864,29 +888,32 @@
         const name = c.categoryName,
           score = c.score,
           box = { x: b.originX, y: b.originY, w: b.width, h: b.height, score };
+        const area = box.w * box.h;
         if (
           name === "person" &&
           score >= personMin &&
-          box.w * box.h >= 0.04 * frameArea
+          area >= 0.05 * frameArea
         )
           people.push(box);
         if (
           name === "cell phone" &&
-          score >= phoneMin &&
+          area >= 0.008 * frameArea &&
+          area <= 0.35 * frameArea &&
+          score >= (overlapsFace(box) ? 0.68 : phoneMin) &&
           (!phone || score > phone.score)
         )
           phone = box;
         if (
           name === "book" &&
           score >= bookMin &&
-          box.w * box.h >= 0.015 * frameArea &&
+          area >= 0.02 * frameArea &&
           (!book || score > book.score)
         )
           book = box;
         if (
           name === "laptop" &&
-          score >= 0.55 &&
-          box.w * box.h >= 0.05 * frameArea &&
+          score >= 0.6 &&
+          area >= 0.06 * frameArea &&
           (!secondScreen || score > secondScreen.score)
         )
           secondScreen = box;
@@ -895,8 +922,8 @@
       if (phone || book || secondScreen) this.lastObjectSeen = now;
 
       if (phone) {
-        const hits = this.consistentHit("cell_phone", phone, now, 2200);
-        if (hits >= 3) {
+        const hits = this.consistentHit("cell_phone", phone, now, 2600);
+        if (hits >= 4) {
           this.objHits.cell_phone = [];
           this.emit(
             "video",
@@ -909,8 +936,8 @@
           );
         }
       } else if (secondScreen) {
-        const hits = this.consistentHit("laptop", secondScreen, now, 2400);
-        if (hits >= 3) {
+        const hits = this.consistentHit("laptop", secondScreen, now, 2600);
+        if (hits >= 4) {
           this.objHits.laptop = [];
           this.emit(
             "video",
@@ -930,8 +957,8 @@
       }
 
       if (book) {
-        const hits = this.consistentHit("book", book, now, 2000);
-        if (hits >= 2) {
+        const hits = this.consistentHit("book", book, now, 2400);
+        if (hits >= 3) {
           this.objHits.book = [];
           this.emit(
             "video",
@@ -949,7 +976,7 @@
       for (const box of people.sort((a, b) => b.score - a.score))
         if (!unique.some((other) => duplicatePerson(box, other)))
           unique.push(box);
-      if (this.streak("people", unique.length >= 2) >= 2) {
+      if (this.streak("people", unique.length >= 2) >= 4) {
         this.counts.people = 0;
         const boxes = unique.map((box, i) => ({
           ...box,
@@ -969,9 +996,9 @@
     audioCheck({ at, voiceMs, rms }) {
       if (Math.abs(this.audio.currentTime * 1000 - at) > 2000) return;
       const typing = performance.now() - (this.lastKey || 0) < 400;
-      this.flags = this.flags.filter((p) => at - p.at < 2600);
-      const sustainedMs = this.sensitive ? 1050 : 1350;
-      const briefMs = this.sensitive ? 420 : 540;
+      this.flags = this.flags.filter((p) => at - p.at < 3500);
+      const sustainedMs = this.sensitive ? 1800 : 2200;
+      const briefMs = this.sensitive ? 700 : 900;
       if (this.lastVoice && at - this.lastVoice >= 400) {
         if (!this.sustained && !typing && this.burst >= briefMs) {
           this.emit("audio", "brief_ambient_sound", "low", 0.55, {
@@ -997,11 +1024,11 @@
             "audio",
             "sustained_speech",
             "medium",
-            Math.min(1, Math.max(0.55, total / 2000)),
+            Math.min(1, Math.max(0.55, total / 2400)),
             {
               detector: "WebRTC VAD",
               voice_ms: total,
-              window_ms: 2600,
+              window_ms: 3500,
               rms: Number(this.burstPeak.toFixed(4)),
             },
             [],
@@ -1061,11 +1088,11 @@
           track.muted ||
           !track.enabled ||
           (kind === "audio" &&
-            (this.audio.state !== "running" || now - this.lastPacket > 3000));
+            (this.audio.state !== "running" || now - this.lastPacket > 8000));
         if (bad) this.trackBad[kind] ??= now;
         else this.trackBad[kind] = null;
         const lost =
-          (bad && now - this.trackBad[kind] >= 2500) ||
+          (bad && now - this.trackBad[kind] >= 6000) ||
           (kind === "video" && this.frameLost);
         this.lock(reason, lost);
         if (lost)
@@ -1121,7 +1148,9 @@
       this.paused = false;
       this.startedAt = performance.now();
       this.lastTyping = 0;
+      this.lastActivity = 0;
       this.lastKey = 0;
+      this.lastPrimaryFaceBox = null;
       if (this.audio && this.audio.state === "suspended") {
         this.audio.resume().catch(() => {});
       }
@@ -1268,6 +1297,9 @@
         ) {
           this.lastTyping = performance.now();
         }
+      });
+      on(document, "pointerdown", () => {
+        this.lastActivity = performance.now();
       });
     }
     stop() {
