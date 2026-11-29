@@ -1037,27 +1037,6 @@
       }
     }
 
-      const unique = [];
-      for (const box of people.sort((a, b) => b.score - a.score))
-        if (!unique.some((other) => duplicatePerson(box, other)))
-          unique.push(box);
-      if (this.streak("people", unique.length >= 2) >= 4) {
-        this.counts.people = 0;
-        const boxes = unique.map((box, i) => ({
-          ...box,
-          label: "PERSON " + (i + 1) + " " + percent(box.score),
-        }));
-        this.emit(
-          "video",
-          "multiple_persons",
-          "high",
-          unique[1].score,
-          { count: unique.length },
-          boxes,
-          "MULTIPLE PERSONS",
-        );
-      }
-    }
     audioCheck({ at, voiceMs, rms }) {
       if (Math.abs(this.audio.currentTime * 1000 - at) > 2000) return;
       const typing = performance.now() - (this.lastKey || 0) < 400;
