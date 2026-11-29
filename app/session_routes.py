@@ -593,3 +593,24 @@ def export(request: Request):
         media_type="text/csv",
         headers={"Content-Disposition": "attachment; filename=exam-results.csv"},
     )
+
+@router.post("/api/sessions/recompute-all")
+def recompute_all(request: Request):
+    current(request, "proctor")
+    before_flagged = 0
+    after_flagged = 0
+    with transaction(True) as db:
+        rows = db.all("SELECT id, verdict FROM sessions")
+        for s in rows:
+            if s["verdict"] != "Clean":
+                before_flagged += 1
+            evs = db.all("SELECT * FROM events WHERE session_id=?", (s["id"],))
+            rep = heuristic_report(evs)
+            save_report(db, s["id"], rep)
+            if rep["verdict"] != "Clean":
+                after_flagged += 1
+    return {
+        "total_sessions": len(rows),
+        "flagged_before": before_flagged,
+        "flagged_after": after_flagged,
+    }
