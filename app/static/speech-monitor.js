@@ -65,14 +65,14 @@ class SpeechMonitor extends AudioWorkletProcessor {
         const res = this.vad.fvad_process(this.handle, this.ptr, this.size);
         speech =
           res === 1 &&
-          rms >= this.floor &&
-          zcrRate >= 0.015 &&
-          zcrRate <= 0.42;
+          rms >= this.floor * 1.15 &&
+          zcrRate >= 0.02 &&
+          zcrRate <= 0.35;
       } else {
         speech =
-          rms >= Math.max(0.015, this.floor * 2.5) &&
+          rms >= Math.max(0.022, this.floor * 2.8) &&
           zcrRate >= 0.03 &&
-          zcrRate <= 0.35;
+          zcrRate <= 0.32;
       }
       if (speech) this.voiceMs += 20;
       this.peak = Math.max(this.peak, rms);
