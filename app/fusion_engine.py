@@ -51,11 +51,21 @@ CONFIDENCE_SCALED = {
 }
 
 
+def _is_low_conf_phone(event):
+    return (
+        event["event_type"] == "phone_detected"
+        and event.get("confidence") is not None
+        and float(event["confidence"]) < 0.52
+    )
+
+
 def heuristic_report(events):
     events = sorted(events, key=lambda e: e["timestamp"])
     timestamps = [e["timestamp"] for e in events]
     strong_times = defaultdict(list)
     for event in events:
+        if _is_low_conf_phone(event):
+            continue
         if event["severity"] == "high" or event["event_type"] in HARD_EVENTS:
             strong_times[event["modality"]].append(event["timestamp"])
 
@@ -76,6 +86,16 @@ def heuristic_report(events):
 
     for i, e in enumerate(events):
         etype = e["event_type"]
+        if _is_low_conf_phone(e):
+            suppressed.append(
+                {
+                    "event_id": e["id"],
+                    "event_type": etype,
+                    "retained_weight": 0.0,
+                }
+            )
+            continue
+
         if etype in WEIGHTS:
             weight = WEIGHTS[etype]
         elif etype == "head_turn":
@@ -115,7 +135,9 @@ def heuristic_report(events):
         group = [
             j
             for j in range(i, end_idx)
-            if j not in used and events[j]["severity"] != "low"
+            if j not in used
+            and events[j]["severity"] != "low"
+            and not _is_low_conf_phone(events[j])
         ]
         has_hard = any(
             events[j]["severity"] == "high" or events[j]["event_type"] in HARD_EVENTS
@@ -148,6 +170,7 @@ def heuristic_report(events):
         suppressed_false_positives=suppressed,
         engine_used="local-rule-engine",
     )
+
 
 async def generate_report(events):
     ordered = sorted(events, key=lambda e: e["timestamp"])
