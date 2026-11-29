@@ -847,6 +847,44 @@
         });
       }
     }
+    isLikelySkinBox(box) {
+      if (!this.video || !this.video.videoWidth || this.video.readyState < 2)
+        return false;
+      const w = Math.max(1, Math.round(box.w * 0.7));
+      const h = Math.max(1, Math.round(box.h * 0.7));
+      const x = Math.max(
+        0,
+        Math.min(this.video.videoWidth - w, Math.round(box.x + box.w * 0.15)),
+      );
+      const y = Math.max(
+        0,
+        Math.min(this.video.videoHeight - h, Math.round(box.y + box.h * 0.15)),
+      );
+      if (!this.objSample) {
+        this.objSample = document.createElement("canvas");
+        this.objSample.width = 24;
+        this.objSample.height = 24;
+        this.objSampleCtx = this.objSample.getContext("2d", {
+          willReadFrequently: true,
+        });
+      }
+      this.objSampleCtx.drawImage(this.video, x, y, w, h, 0, 0, 24, 24);
+      const data = this.objSampleCtx.getImageData(0, 0, 24, 24).data;
+      let skin = 0;
+      const total = 24 * 24;
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i],
+          g = data[i + 1],
+          b = data[i + 2];
+        const yVal = 0.299 * r + 0.587 * g + 0.114 * b;
+        const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+        const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+        if (yVal > 45 && cb >= 77 && cb <= 127 && cr >= 133 && cr <= 175) {
+          skin++;
+        }
+      }
+      return skin / total > 0.42;
+    }
     objectCheck(now) {
       if (
         this.video.paused ||
@@ -861,24 +899,23 @@
       const people = [];
       const detections = this.object.detectForVideo(this.video, now).detections;
       const frameArea = this.video.videoWidth * this.video.videoHeight;
-      const phoneMin = this.sensitive ? 0.45 : 0.52;
+      const phoneMin = this.sensitive ? 0.5 : 0.56;
       const bookMin = this.sensitive ? 0.45 : 0.52;
       const personMin = this.sensitive ? 0.55 : 0.62;
       const faceBox = this.lastPrimaryFaceBox;
 
-      const overlapsFace = (box) => {
+      const nearFaceZone = (box) => {
         if (!faceBox) return false;
-        const ix = Math.max(
-          0,
-          Math.min(faceBox.x + faceBox.w, box.x + box.w) -
-            Math.max(faceBox.x, box.x),
-        );
-        const iy = Math.max(
-          0,
-          Math.min(faceBox.y + faceBox.h, box.y + box.h) -
-            Math.max(faceBox.y, box.y),
-        );
-        return (ix * iy) / (box.w * box.h || 1) > 0.35;
+        const padX = faceBox.w * 0.4;
+        const padTop = faceBox.h * 0.15;
+        const padBottom = faceBox.h * 0.55;
+        const fx1 = faceBox.x - padX;
+        const fy1 = faceBox.y - padTop;
+        const fx2 = faceBox.x + faceBox.w + padX;
+        const fy2 = faceBox.y + faceBox.h + padBottom;
+        const ix = Math.max(0, Math.min(fx2, box.x + box.w) - Math.max(fx1, box.x));
+        const iy = Math.max(0, Math.min(fy2, box.y + box.h) - Math.max(fy1, box.y));
+        return (ix * iy) / (box.w * box.h || 1) > 0.25;
       };
 
       for (const d of detections) {
@@ -898,11 +935,17 @@
         if (
           name === "cell phone" &&
           area >= 0.008 * frameArea &&
-          area <= 0.35 * frameArea &&
-          score >= (overlapsFace(box) ? 0.68 : phoneMin) &&
-          (!phone || score > phone.score)
-        )
-          phone = box;
+          area <= 0.35 * frameArea
+        ) {
+          const inFaceZone = nearFaceZone(box);
+          const minNeeded = inFaceZone ? 0.72 : phoneMin;
+          if (score >= minNeeded) {
+            const mostlySkin = score < 0.8 && this.isLikelySkinBox(box);
+            if (!mostlySkin && (!phone || score > phone.score)) {
+              phone = box;
+            }
+          }
+        }
         if (
           name === "book" &&
           score >= bookMin &&
@@ -971,6 +1014,28 @@
           );
         }
       }
+
+      const unique = [];
+      for (const box of people.sort((a, b) => b.score - a.score))
+        if (!unique.some((other) => duplicatePerson(box, other)))
+          unique.push(box);
+      if (this.streak("people", unique.length >= 2) >= 4) {
+        this.counts.people = 0;
+        const boxes = unique.map((box, i) => ({
+          ...box,
+          label: "PERSON " + (i + 1) + " " + percent(box.score),
+        }));
+        this.emit(
+          "video",
+          "multiple_persons",
+          "high",
+          unique[1].score,
+          { count: unique.length },
+          boxes,
+          "MULTIPLE PERSONS",
+        );
+      }
+    }
 
       const unique = [];
       for (const box of people.sort((a, b) => b.score - a.score))
