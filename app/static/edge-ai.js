@@ -327,8 +327,8 @@
       this.noiseRms = noiseMed;
       this.voiceNode.port.postMessage({
         floor: Math.max(
-          0.004,
-          Math.min(0.025, Math.max(noiseMed * 2.3, noiseP75 * 1.35)),
+          0.012,
+          Math.min(0.08, Math.max(noiseMed * 3.0, noiseP75 * 1.8)),
         ),
       });
     }
