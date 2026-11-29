@@ -144,26 +144,25 @@ def start(p: Start, request: Request):
 
 
 COOLDOWN = dict(
-    phone_detected=6,
-    multiple_persons=8,
-    multiple_faces=8,
-    no_face_detected=8,
-    book_detected=10,
-    head_turn=10,
-    eye_gaze_away=10,
-    camera_lost=10,
-    microphone_lost=10,
-    sustained_speech=18,
-    brief_ambient_sound=25,
+    phone_detected=12,
+    multiple_persons=15,
+    multiple_faces=15,
+    no_face_detected=20,
+    book_detected=15,
+    head_turn=25,
+    eye_gaze_away=20,
+    camera_lost=20,
+    microphone_lost=30,
+    sustained_speech=35,
+    brief_ambient_sound=45,
     tab_switch=4,
-    window_blur=8,
+    window_blur=15,
     copy_paste=5,
     fullscreen_exit=5,
     context_menu=10,
-    monitoring_gap=10,
+    monitoring_gap=15,
     blocked_shortcut=5,
 )
-
 
 class Event(BaseModel):
     modality: Literal["video", "audio", "browser"]
